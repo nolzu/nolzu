@@ -164,7 +164,8 @@ on macOS, bubblewrap on Linux. These are the promises it makes:
   git folder, the shared git folder, a temp folder of the call's own (git and its programs get it
   as `TMPDIR`, and it is removed after the call; the system temp folders stay closed), a folder the
   command makes, such as a new checkout, and the checkout a `worktree remove` deletes, which must be
-  in the project's `worktrees` folder. For a card on several repositories, Nolzu makes the card's
+  in the project's `worktrees` folder (on Linux the folder that holds it, because git cannot delete
+  a folder bubblewrap opened itself). For a card on several repositories, Nolzu makes the card's
   folder in `worktrees` itself before git adds a checkout in it, refusing a link or a file on the
   way. Inside the git folders the wall keeps closed what names the programs git runs and where the
   repository is: the shared `config` and `config.worktree`, the checkout's own `config.worktree`,
@@ -201,8 +202,9 @@ on macOS, bubblewrap on Linux. These are the promises it makes:
   shared git folder's `hooks` folder if it is missing and holds it read-only, makes its `info`
   folder if it is missing and holds all of it read-only (a commit, an
   add, a branch, a checkout, a merge, a reset, a restore, `update-ref` and a worktree add and remove
-  all worked with it read-only, measured on macOS), and makes each `config.worktree` as an empty file, which git
-  reads as no settings, and holds it read-only. A `commondir` in the shared git folder and a new gpg
+  all worked with it read-only, measured on macOS), and makes each missing `config.worktree` as an
+  empty file, which git reads as no settings, and holds it read-only. After the call it removes each
+  such file again, and one that is no longer empty counts as left behind (below). A `commondir` in the shared git folder and a new gpg
   config file still cannot be held there. So on both systems, after every write, Nolzu looks for a
   `commondir` in the shared git folder, a `config.worktree`, an `info/attributes`, an entry in the
   shared `hooks` folder and a gpg config file that were not there before the call; it removes one it finds, fails the call with a sentence

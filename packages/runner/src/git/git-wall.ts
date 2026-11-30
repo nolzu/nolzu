@@ -128,15 +128,20 @@ export function launchGpgAgent(env: Record<string, string>): void {
  * Linux, before a walled write: the paths bubblewrap must hold but cannot while they are not there.
  * The `info` and `hooks` folders are made, and each `config.worktree` made empty, which git reads as no settings
  * (and only at all with `extensions.worktreeConfig` on), so both are held read-only. A command that
- * writes the config keeps its `config.worktree` writable, and none is made for it.
+ * writes the config keeps its `config.worktree` writable, and none is made for it. Returns the files
+ * it made, which `leftBehind` removes again after the call.
  */
-export function linuxHolds(places: RepoPlaces, config: boolean): void {
+export function linuxHolds(places: RepoPlaces, config: boolean): string[] {
   const there = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
   for (const folder of ['info', 'hooks']) if (!there(join(places.commonDir, folder))) mkdirSync(join(places.commonDir, folder));
-  if (config) return;
+  if (config) return [];
+  const made: string[] = [];
   for (const file of new Set([join(places.commonDir, 'config.worktree'), join(places.gitDir, 'config.worktree')])) {
-    if (!there(file)) writeFileSync(file, '', { flag: 'wx' });
+    if (there(file)) continue;
+    writeFileSync(file, '', { flag: 'wx' });
+    made.push(file);
   }
+  return made;
 }
 
 /**
@@ -145,9 +150,10 @@ export function linuxHolds(places: RepoPlaces, config: boolean): void {
  * which git writes for Nolzu. Read before the
  * call; the returned check, run after it, removes any that is new, marks the repository and gives
  * the sentence, or null. It holds where the wall cannot: on Linux for a path that was not there, and
- * where no wall starts at all.
+ * where no wall starts at all. `placeholders` are the empty files `linuxHolds` made: each goes again
+ * after the call, and one that is no longer empty counts as left behind.
  */
-export function leftBehind(places: RepoPlaces, config: boolean, gnupg: string | null): () => string | null {
+export function leftBehind(places: RepoPlaces, config: boolean, gnupg: string | null, placeholders: readonly string[] = []): () => string | null {
   const paths = [join(places.commonDir, 'commondir'), join(places.commonDir, 'info', 'attributes'), ...(config ? [] : [join(places.commonDir, 'config.worktree'), join(places.gitDir, 'config.worktree')])];
   const hooks = join(places.commonDir, 'hooks');
   const entries = (folder: string): string[] => {
@@ -160,7 +166,9 @@ export function leftBehind(places: RepoPlaces, config: boolean, gnupg: string | 
   const now = () => [...[...paths, hooks].filter((path) => lstatSync(path, { throwIfNoEntry: false }) !== undefined), ...entries(hooks), ...(gnupg === null ? [] : gpgConfFiles(gnupg))];
   const before = new Set(now());
   return () => {
-    const made = now().filter((path) => !before.has(path));
+    const filled = placeholders.filter((path) => (lstatSync(path, { throwIfNoEntry: false })?.size ?? 0) > 0);
+    for (const path of placeholders) if (!filled.includes(path)) rmSync(path, { force: true });
+    const made = [...filled, ...now().filter((path) => !before.has(path) && !filled.includes(path))];
     if (made.length === 0) return null;
     for (const path of made) rmSync(path, { recursive: true, force: true });
     const reason = `${made.join(', ')} appeared during Nolzu's git call, and git writes no such file for Nolzu, so a hook or a program git started made it. Nolzu removed it and stops writing in this repository until it starts again. Check the repository's hooks and the programs its git config names.`;

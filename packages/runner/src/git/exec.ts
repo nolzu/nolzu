@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { kindOf, wallHere, type WallReady } from '../wall-detect.ts';
 import { wallCommand, type WallSpec } from '../wall.ts';
 import { type GitCall, gitCall, gitKind, madeFolders } from './commands.ts';
@@ -201,13 +201,15 @@ export async function gitWrite(args: readonly string[], options: GitOptions, her
       const at = resolve(call.folder, gone);
       const step = [relative(join(resolve(place.project), 'worktrees'), at), relative(checkouts, at)].find((one) => one !== '' && !one.startsWith('..') && !isAbsolute(one));
       if (step === undefined) return { refused: `${gone} is not a checkout in ${join(place.project, 'worktrees')}, so Nolzu did not remove it.` };
-      writable.push(join(checkouts, ...step.split(sep)));
+      // On Linux its parent folder: a bound folder is a mount point, which git cannot delete.
+      const checkout = join(checkouts, ...step.split(sep));
+      writable.push(process.platform === 'linux' ? dirname(checkout) : checkout);
     }
   }
   const link = linkBeforeWrite(args, options.cwd, env, options.owner);
   if (link !== null) return { refused: link };
   const ready = gitWallReady(here ?? wallHere());
-  const after = (gnupg: string | null) => (places === null ? () => null : leftBehind(places, config, gnupg));
+  const after = (gnupg: string | null, placeholders: string[] = []) => (places === null ? () => null : leftBehind(places, config, gnupg, placeholders));
   if (!ready.ready) return { env, spec: null, ready, temp: null, after: after(null) };
   // gpg keeps a lock and, on macOS, its agent's socket in its own folder, so a repository that signs
   // with gpg needs it. An ssh signature needs none.
@@ -220,9 +222,9 @@ export async function gitWrite(args: readonly string[], options: GitOptions, her
   const temp = realpathSync(mkdtempSync(join(tmpdir(), 'nolzu-git-')));
   Object.assign(env, { TMPDIR: temp, TMP: temp, TEMP: temp });
   const linux = process.platform === 'linux';
-  if (linux && places !== null) linuxHolds(places, config);
+  const placeholders = linux && places !== null ? linuxHolds(places, config) : [];
   const there = (paths: string[]) => (linux ? paths.map(thereOrAbove) : paths);
-  return { env, spec: gitWallSpec({ writable: there(writable), closed, temp, gnupg }), ready, temp, after: after(gnupg?.home ?? null) };
+  return { env, spec: gitWallSpec({ writable: there(writable), closed, temp, gnupg }), ready, temp, after: after(gnupg?.home ?? null, placeholders) };
 }
 
 async function writeGit(args: readonly string[], options: GitOptions): Promise<GitResult> {

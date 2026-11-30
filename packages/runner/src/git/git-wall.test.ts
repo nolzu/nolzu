@@ -9,7 +9,7 @@ import { wallHere } from '../wall-detect.ts';
 import { removeWorktree } from './cleanup.ts';
 import { commitCard } from './commit.ts';
 import { git, gitWrite } from './exec.ts';
-import { closedGitPaths, CONFIG_WITH_HOOKS, gitWallSpec, HOOK_IN_WALL, linuxHolds, NO_PLACE } from './git-wall.ts';
+import { closedGitPaths, CONFIG_WITH_HOOKS, gitWallSpec, HOOK_IN_WALL, leftBehind, linuxHolds, NO_PLACE } from './git-wall.ts';
 import { cardPlace } from './places.ts';
 import { ensureWorktree } from './worktree.ts';
 
@@ -213,9 +213,16 @@ it.skipIf(!walls)("keeps a hook of a signing repository off gpg's config files",
   hook(one.dir, 'pre-commit', [...confs.map((name) => `echo 'agent-program /x' > '${join(gnupg, name)}'`), `echo s > '${join(gnupg, 'random_seed')}'`, 'exit 0'].join('\n'));
   const said = await git(['commit', '-q', '--allow-empty', '-m', 'signed'], { cwd: one.dir, env, repo: { project: one.dir, workTree: one.dir }, hooks: true });
   for (const name of confs) expect(existsSync(join(gnupg, name)), name).toBe(false);
-  // The wall itself held them: nothing was left for the check after the call to remove.
-  expect(said.stderr).not.toContain('appeared during');
   expect(existsSync(join(gnupg, 'random_seed'))).toBe(true);
+  if (process.platform === 'linux') {
+    // bubblewrap cannot hold a file that is not there yet, so the check after the call removed them,
+    // failed the call and marked the repository.
+    expect(said.stderr).toContain('appeared during');
+    expect((await git(['branch', 'more'], { cwd: one.dir, env, repo: { project: one.dir, workTree: one.dir } })).stderr).toBe(said.stderr);
+  } else {
+    // The wall itself held them: nothing was left for the check after the call to remove.
+    expect(said.stderr).not.toContain('appeared during');
+  }
 });
 
 it.skipIf(!walls)('gives each walled call a temp folder of its own, and no other temp folder', async () => {
@@ -284,15 +291,32 @@ it('closes the commondir and the attributes in the spec, and on Linux holds the 
   expect(linux).toEqual(expect.arrayContaining([join(common, 'commondir'), join(common, 'info'), join(common, 'config.worktree')]));
   rmSync(join(common, 'info'), { recursive: true, force: true });
   rmSync(join(common, 'hooks'), { recursive: true, force: true });
-  linuxHolds(places, false);
+  const made = linuxHolds(places, false);
   expect(existsSync(join(common, 'info'))).toBe(true);
   expect(existsSync(join(common, 'hooks'))).toBe(true);
   expect(readFileSync(join(common, 'config.worktree'), 'utf8')).toBe('');
   // An empty config.worktree turns nothing on.
   expect(one.run('config', '--list', '--show-origin')).not.toContain('config.worktree');
   // The Linux wall holds the folder and the file, which are there now.
+  expect(made).toEqual([join(common, 'config.worktree')]);
   const spec = gitWallSpec({ writable: [places.workTree, common], closed: linux, temp: common }, 'linux');
   expect(spec.writeDenied).toEqual(expect.arrayContaining([join(common, 'info'), join(common, 'hooks'), join(common, 'config.worktree')]));
+});
+
+// The empty config.worktree made only so bubblewrap can hold it goes again after the call, and one a
+// hook filled counts as left behind.
+it('removes the empty config.worktree it made for the Linux wall after the call, and a filled one as left behind', () => {
+  const one = repo();
+  const common = join(realpathSync(one.dir), '.git');
+  const places = { workTree: realpathSync(one.dir), gitDir: common, commonDir: common };
+  const made = linuxHolds(places, false);
+  expect(leftBehind(places, false, null, made)()).toBeNull();
+  expect(existsSync(join(common, 'config.worktree'))).toBe(false);
+  const again = linuxHolds(places, false);
+  const check = leftBehind(places, false, null, again);
+  writeFileSync(join(common, 'config.worktree'), '[core]\n\tsshCommand = x\n');
+  expect(check()).toContain(`${join(common, 'config.worktree')} appeared during`);
+  expect(existsSync(join(common, 'config.worktree'))).toBe(false);
 });
 
 // A repository with no hooks folder, as `git init --template=` makes one: a ticked hook from
